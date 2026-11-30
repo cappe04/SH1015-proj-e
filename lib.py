@@ -7,10 +7,17 @@ class Data:
     def __init__(self, file_path: str):
         with fits.open(file_path) as file:
             hdu = file[1]
-            wcs = WCS(hdu.header).spectral
+            wcs = WCS(hdu.header)
 
             self.__data = np.array(hdu.data, dtype=np.float32)
-            self.__spectral_axis = wcs.pixel_to_world_values(np.arange(self.__data.shape[0])) * 1e6 # micrometer
+            self.__spectral_axis = wcs.spectral.pixel_to_world_values(np.arange(self.__data.shape[0])) * 1e6 # micrometer
+
+            x_pixel_scale_deg = wcs.proj_plane_pixel_scales()[0].value
+            y_pixel_scale_deg = wcs.proj_plane_pixel_scales()[1].value
+            pixel_scale_deg = (x_pixel_scale_deg + y_pixel_scale_deg) / 2
+
+            self.pixel_len_ly = pixel_scale_deg * np.pi/180 * 168000
+            self.pixel_len_km = self.pixel_len_ly * 9460730472580
 
     @property
     def data(self):
@@ -30,8 +37,10 @@ class Data:
 
 
 class Background:
-    def __init__(self, data: Data, *, points: list[tuple[int, int]]):
-        self.__points = points
+    # def __init__(self, data: Data, *, points: list[tuple[int, int]]):
+    def __init__(self, data: Data, pixel):
+        # self.__points = points
+        self.__pixel = pixel
         self.__data = data
 
         self.slope: float | None = None
@@ -43,27 +52,48 @@ class Background:
 
         return self.slope * x + self.intercept
 
-    def fit(self, clip: int | None = 10, s: slice | None= None) -> None:
-        specs = np.array(list(
-            map(self.__data.get_spectrum, *zip(*self.__points))
-        ))
 
-        if clip is None:
-            raise NotImplementedError("clip = None is not implemented yet")
+    def fit(self, clip: int | None = None, s: slice | None= None) -> bool:
+        spec = self.__data.get_spectrum(*self.__pixel)
 
-        mean_specs = np.nanmean(
-            np.where(specs < clip, specs, np.nan), axis=0
-        )
-        if s is None:
+        s = s or slice(0, len(spec))
 
-            idx = np.isfinite(self.__data.spectral_axis) & np.isfinite(mean_specs)
+        if not clip is None:
+            spec = np.where(spec < clip, spec, np.nan)
 
-            self.slope, self.intercept = np.polyfit(self.__data.spectral_axis[idx], mean_specs[idx], 1)
+        idx = np.isfinite(self.__data.spectral_axis[s]) & np.isfinite(spec[s])
+        
+        if len(self.__data.spectral_axis[s][idx]) == 0 or len(spec[s][idx]) == 0:
+            return False
+        
+        self.slope, self.intercept = np.polyfit(self.__data.spectral_axis[s][idx], spec[s][idx], 1)
+        return True
 
-        else:
-            idx = np.isfinite(self.__data.spectral_axis[s]) & np.isfinite(mean_specs[s])
+    # def fit(self, clip: int | None = 10, s: slice | None= None) -> None:
+    #     specs = np.array(list(
+    #         map(self.__data.get_spectrum, *zip(*self.__points))
+    #     ))
 
-            self.slope, self.intercept = np.polyfit(self.__data.spectral_axis[s][idx], mean_specs[s][idx], 1)
+    #     if clip is None:
+    #         # raise NotImplementedError("clip = None is not implemented yet")
+    #         mean_specs = np.nanmean(
+    #             specs, axis=0
+    #         )
+    #     else:
+    #         mean_specs = np.nanmean(
+    #             np.where(specs < clip, specs, np.nan), axis=0
+    #         )
+
+    #     if s is None:
+
+    #         idx = np.isfinite(self.__data.spectral_axis) & np.isfinite(mean_specs)
+
+    #         self.slope, self.intercept = np.polyfit(self.__data.spectral_axis[idx], mean_specs[idx], 1)
+
+    #     else:
+    #         idx = np.isfinite(self.__data.spectral_axis[s]) & np.isfinite(mean_specs[s])
+
+    #         self.slope, self.intercept = np.polyfit(self.__data.spectral_axis[s][idx], mean_specs[s][idx], 1)
 
 class Ellipse:
     def __init__(self, a: float, b: float, cx: float, cy: float, angle: float):
@@ -155,12 +185,17 @@ def speed_from_doppler(wl_ref, wl_measured, mps = True):
         return round(v/c / 10**n , n + sigfig)
 
 
-def get_velocity_map(data: Data, spectral_range, rest_wavelength, background: Background):
+def get_velocity_map(data: Data, spectral_range, rest_wavelength, clip=None, s=None):
     s = closest_slice(data.spectral_axis, *spectral_range)
 
     @np.vectorize
     def fit_velocity(row, col):
         spec = data.get_spectrum(col+1, row+1)[s]
+
+        background = Background(data, (col+1, row+1))
+        if not background.fit(s=s, clip=clip):
+            return np.nan
+
         mu, *_ = fit_normal(data.spectral_axis[s], spec, background)
         vel = speed_from_doppler(rest_wavelength, mu)
         return vel
