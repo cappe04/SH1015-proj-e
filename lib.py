@@ -216,7 +216,17 @@ def radial_velocity_angle(x, y, vel, ellipse: Ellipse):
 
     phi = np.arccos(a/b)
 
-    theta = np.arctan((a*bx)/(b*by))
+    if by > 0:
+        theta = np.arctan((a*bx)/(b*by))
+    elif by == 0:
+        if bx > 0:
+            theta = np.pi/2
+        else:
+            theta = -np.pi/2
+    elif bx >= 0:
+        theta = np.arctan((a*bx)/(b*by)) + np.pi
+    else:
+        theta = np.arctan((a*bx)/(b*by)) - np.pi
 
     return vel/(np.cos(theta)*np.sin(phi)), theta + alpha
 
